@@ -1,0 +1,54 @@
+{
+ "actions": [],
+ "creation": "2026-12-14 00:00:00.000000",
+ "description": "Connection to Autyfy for the POS Fetch Cart button",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "api_url",
+  "api_token",
+  "timeout"
+ ],
+ "fields": [
+  {
+   "description": "Autyfy floor cart endpoint, e.g. https://iconcept.autyfy.com/floor_pos_pull_api.php",
+   "fieldname": "api_url",
+   "fieldtype": "Data",
+   "label": "API URL",
+   "options": "URL"
+  },
+  {
+   "description": "Bearer token from Autyfy. Required again whenever the API URL changes.",
+   "fieldname": "api_token",
+   "fieldtype": "Password",
+   "label": "API Token",
+   "length": 500
+  },
+  {
+   "default": "20",
+   "description": "How long to wait for Autyfy before giving up",
+   "fieldname": "timeout",
+   "fieldtype": "Int",
+   "label": "Timeout (seconds)",
+   "non_negative": 1
+  }
+ ],
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-14 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "POS Next",
+ "name": "Floor POS Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "role": "System Manager",
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

@@ -8,9 +8,12 @@ Autyfy exposes one endpoint (floor_pos_pull_api.php) with three actions:
 list, pick and close. The bearer token must never reach the browser, so the
 POS calls these whitelisted methods and the server talks to Autyfy.
 
-Site config (sites/<site>/site_config.json):
-    floor_pos_pull_token  bearer token (required; FLOOR_POS_PULL_TOKEN env var also works)
-    floor_pos_pull_url    endpoint URL (optional, defaults to DEFAULT_URL)
+Settings: the "Floor POS Settings" record (API URL, API Token, Timeout),
+editable from the POS Settings screen (Fetch Cart tab) or the desk.
+Anything left blank there falls back to site config, then the defaults:
+    floor_pos_pull_token    bearer token (or the FLOOR_POS_PULL_TOKEN env var)
+    floor_pos_pull_url      endpoint URL (default DEFAULT_URL)
+    floor_pos_pull_timeout  seconds (default DEFAULT_TIMEOUT)
 """
 
 import os
@@ -18,10 +21,11 @@ import os
 import frappe
 import requests
 from frappe import _
-from frappe.utils import cstr, flt
+from frappe.utils import cint, cstr, flt
 
 DEFAULT_URL = "https://iconcept.autyfy.com/floor_pos_pull_api.php"
-TIMEOUT = 20
+DEFAULT_TIMEOUT = 20
+SETTINGS_DOCTYPE = "Floor POS Settings"
 CLOSE_REASONS = ("billed", "cancelled", "expired")
 
 CUSTOMER_FIELDS = [
@@ -33,30 +37,103 @@ CUSTOMER_FIELDS = [
 
 # ── Autyfy client ────────────────────────────────────────────────────────────
 
+def _saved_settings():
+	"""Values from the Floor POS Settings record (empty if not migrated yet)."""
+	if not frappe.db.exists("DocType", SETTINGS_DOCTYPE):
+		return frappe._dict()
+	doc = frappe.get_cached_doc(SETTINGS_DOCTYPE)
+	return frappe._dict(
+		url=cstr(doc.api_url).strip(),
+		token=doc.get_password("api_token", raise_exception=False) if doc.api_token else None,
+		timeout=cint(doc.timeout),
+	)
+
+
 def _settings():
-	token = frappe.conf.get("floor_pos_pull_token") or os.environ.get("FLOOR_POS_PULL_TOKEN")
-	url = frappe.conf.get("floor_pos_pull_url") or DEFAULT_URL
-	return token, url
+	saved = _saved_settings()
+	token = saved.token or frappe.conf.get("floor_pos_pull_token") or os.environ.get("FLOOR_POS_PULL_TOKEN")
+	url = saved.url or frappe.conf.get("floor_pos_pull_url") or DEFAULT_URL
+	timeout = saved.timeout or cint(frappe.conf.get("floor_pos_pull_timeout")) or DEFAULT_TIMEOUT
+	return token, url, timeout
 
 
 @frappe.whitelist()
 def is_enabled():
-	token, _url = _settings()
+	token, _url, _timeout = _settings()
 	return bool(token)
 
 
+SETTINGS_ROLE = "System Manager"
+
+
+def _can_manage_settings():
+	return SETTINGS_ROLE in frappe.get_roles()
+
+
+@frappe.whitelist()
+def get_floor_settings(pos_profile=None):
+	"""Settings for the POS Settings screen, for System Managers only.
+
+	Others get {"allowed": False} and the POS hides the tab. A token saved in
+	the settings is never sent. A token that is still only in site config is
+	sent once, prefilled, so the System Manager can save it into the settings.
+	"""
+	if not _can_manage_settings():
+		return {"allowed": False}
+	saved = _saved_settings()
+	token, url, timeout = _settings()
+	token_source = "settings" if saved.token else ("site_config" if token else None)
+	return {
+		"allowed": True,
+		"api_url": url,
+		"timeout": timeout,
+		"token_set": bool(token),
+		"token_source": token_source,
+		"site_config_token": token if token_source == "site_config" else None,
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def save_floor_settings(pos_profile=None, api_url=None, api_token=None, timeout=None):
+	"""Save URL, token and timeout from the POS Settings screen (System Managers only).
+
+	A blank token keeps the current one, except when the URL changes: then the
+	token must be entered again, so the saved token is never sent to a new server.
+	"""
+	frappe.only_for(SETTINGS_ROLE)
+	api_url = cstr(api_url).strip()
+	api_token = cstr(api_token).strip()
+
+	_token, current_url, _timeout = _settings()
+	if api_url and api_url != current_url and not api_token:
+		frappe.throw(_("Enter the API token again when changing the API URL."))
+
+	doc = frappe.get_doc(SETTINGS_DOCTYPE)
+	doc.api_url = api_url
+	doc.timeout = cint(timeout) or DEFAULT_TIMEOUT
+	if api_token:
+		doc.api_token = api_token
+	doc.flags.ignore_permissions = True
+	doc.save()
+	frappe.clear_document_cache(SETTINGS_DOCTYPE, SETTINGS_DOCTYPE)
+	return get_floor_settings(pos_profile)
+
+
 def _call_autyfy(payload):
-	token, url = _settings()
+	token, url, timeout = _settings()
 	if not token:
-		frappe.throw(_("Floor POS is not configured. Ask the administrator to set floor_pos_pull_token."))
+		frappe.throw(_("Fetch Cart is not configured. Set the API token in POS Settings > Fetch Cart."))
 
 	try:
 		response = requests.post(
 			url,
 			json=payload,
 			headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-			timeout=TIMEOUT,
+			timeout=timeout,
 		)
+	except requests.Timeout:
+		frappe.log_error(title="Floor POS: timeout", message=f"{payload.get('action')}: no reply in {timeout}s")
+		frappe.throw(_("Autyfy did not reply within {0} seconds. Try again or raise the timeout in POS Settings.").format(timeout))
 	except requests.RequestException as e:
 		frappe.log_error(title="Floor POS: connection error", message=f"{payload.get('action')}: {e}")
 		frappe.throw(_("Could not reach Autyfy. Check the internet connection and try again."))

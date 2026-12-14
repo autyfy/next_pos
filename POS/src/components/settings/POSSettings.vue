@@ -90,6 +90,13 @@
 								>
 									{{ __('Sales Management') }}
 								</button>
+								<button
+									v-if="floorSettings.allowed"
+									@click="activeTab = 'floor'"
+									:class="['px-4 py-2 text-sm font-medium rounded-md transition-all duration-200', activeTab === 'floor' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-200/50']"
+								>
+									{{ __('Fetch Cart') }}
+								</button>
 							</div>
 
 							<!-- Stock Settings Section - Prominent -->
@@ -334,6 +341,73 @@
 								</div>
 							</div>
 
+							<!-- Fetch Cart (Autyfy) connection: one setting for the whole site -->
+							<div v-if="activeTab === 'floor' && floorSettings.allowed" class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+								<div :class="salesSectionClasses.header">
+									<div class="flex items-center gap-3">
+										<div :class="salesSectionClasses.iconContainer">
+											<svg :class="salesSectionClasses.icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+												<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
+											</svg>
+										</div>
+										<div>
+											<h3 class="text-lg font-bold text-gray-900">{{ __('Fetch Cart (Autyfy)') }}</h3>
+											<p class="text-xs text-gray-600 mt-0.5">{{ __('Connection used to fetch carts saved on the floor. Applies to all stores.') }}</p>
+										</div>
+									</div>
+								</div>
+								<div class="p-6 flex flex-col gap-3 max-w-2xl">
+									<div class="p-2">
+										<label for="floor-api-url" class="block text-sm font-medium text-gray-900 mb-1">{{ __('API URL') }}</label>
+										<input
+											id="floor-api-url"
+											v-model.trim="floorSettings.api_url"
+											type="url"
+											placeholder="https://iconcept.autyfy.com/floor_pos_pull_api.php"
+											class="w-full px-2.5 py-1.5 text-sm border border-gray-300 rounded focus:ring-1 focus:ring-blue-500 focus:border-transparent bg-white"
+										/>
+										<p class="text-xs text-gray-500 mt-0.5">{{ __('Changing the URL requires entering the token again.') }}</p>
+									</div>
+									<div class="p-2">
+										<label for="floor-api-token" class="block text-sm font-medium text-gray-900 mb-1">{{ __('API Token') }}</label>
+										<div class="relative">
+											<input
+												id="floor-api-token"
+												v-model.trim="floorSettings.api_token"
+												:type="showFloorToken ? 'text' : 'password'"
+												autocomplete="new-password"
+												:placeholder="floorSettings.token_set ? __('Saved. Leave blank to keep the current token') : __('Paste the token from Autyfy')"
+												class="w-full px-2.5 py-1.5 pe-9 text-sm border border-gray-300 rounded focus:ring-1 focus:ring-blue-500 focus:border-transparent bg-white font-mono"
+											/>
+											<button
+												v-if="floorSettings.api_token"
+												type="button"
+												@click="showFloorToken = !showFloorToken"
+												class="absolute inset-y-0 end-0 px-2.5 text-gray-500 hover:text-gray-800"
+												:title="showFloorToken ? __('Hide token') : __('Show token')"
+											>
+												<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+													<path v-if="showFloorToken" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21"/>
+													<path v-else stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
+												</svg>
+											</button>
+										</div>
+										<p v-if="floorSettings.token_source === 'site_config'" class="text-xs mt-0.5 text-amber-700">
+											{{ __('This token comes from the server config and is shown once. Click Save Changes to store it here; after that it is never shown again.') }}
+										</p>
+										<p v-else class="text-xs mt-0.5" :class="floorSettings.token_set ? 'text-green-700' : 'text-amber-700'">
+											{{ floorSettings.token_set ? __('A token is saved. It is never shown here.') : __('No token saved. Fetch Cart will not work until one is entered.') }}
+										</p>
+									</div>
+									<NumberField
+										v-model="floorSettings.timeout"
+										:label="__('Timeout (seconds)')"
+										:description="__('How long to wait for Autyfy before giving up (1 to 120)')"
+										:min="1"
+										:max="120"
+									/>
+								</div>
+							</div>
 						</div>
 
 						<!-- Empty State -->
@@ -406,6 +480,46 @@ const settings = ref({
 	allow_negative_stock: 0,
 	tax_inclusive: 0,
 })
+
+// Fetch Cart (Autyfy) connection. The token is write-only: never loaded back.
+// Only System Managers get allowed: true; the tab is hidden for everyone else.
+const floorSettings = ref({ allowed: false, api_url: "", api_token: "", timeout: 20, token_set: false, token_source: null })
+const showFloorToken = ref(false)
+let floorSettingsLoaded = null // last values from the server, to save only on change
+
+function applyFloorSettings(data) {
+	floorSettings.value = {
+		allowed: !!data?.allowed,
+		api_url: data?.api_url || "",
+		// Prefilled only while the token is still in site config, so it can be saved
+		api_token: data?.site_config_token || "",
+		timeout: data?.timeout || 20,
+		token_set: !!data?.token_set,
+		token_source: data?.token_source || null,
+	}
+	showFloorToken.value = false
+	if (!floorSettings.value.allowed) {
+		floorSettingsLoaded = null
+		if (activeTab.value === "floor") activeTab.value = "stock"
+		return
+	}
+	floorSettingsLoaded = { api_url: floorSettings.value.api_url, timeout: floorSettings.value.timeout }
+}
+
+async function loadFloorSettings() {
+	try {
+		applyFloorSettings(await call("pos_next.api.floor_pos.get_floor_settings", { pos_profile: props.posProfile }))
+	} catch (error) {
+		log.error("Failed to load Fetch Cart settings:", error)
+	}
+}
+
+function floorSettingsChanged() {
+	// Not loaded (no access, or not migrated yet): leave it alone
+	if (!floorSettingsLoaded) return false
+	const f = floorSettings.value
+	return !!f.api_token || f.api_url !== floorSettingsLoaded.api_url || f.timeout !== floorSettingsLoaded.timeout
+}
 
 // Stock Sync Settings (localStorage persisted)
 const stockSyncEnabled = ref(false)
@@ -538,6 +652,8 @@ async function loadSettings() {
 	// Always set the current warehouse from props (from current shift/profile)
 	selectedWarehouse.value = props.currentWarehouse || ""
 
+	loadFloorSettings()
+
 	try {
 		// Load warehouses first using call API directly
 		const warehousesData = await call(
@@ -575,6 +691,25 @@ async function saveSettings() {
 	const oldSettings = {
 		...settings.value,
 		warehouse: oldWarehouse // Include warehouse in change detection
+	}
+
+	// Fetch Cart connection is saved on its own so an error here (bad URL,
+	// missing token) does not block the rest of the settings
+	if (floorSettingsChanged()) {
+		try {
+			applyFloorSettings(await call("pos_next.api.floor_pos.save_floor_settings", {
+				pos_profile: props.posProfile,
+				api_url: floorSettings.value.api_url,
+				api_token: floorSettings.value.api_token || null,
+				timeout: floorSettings.value.timeout,
+			}))
+		} catch (error) {
+			log.error("Error saving Fetch Cart settings:", error)
+			showError(error.messages?.[0] || error.message || __("Failed to save Fetch Cart settings"))
+			saving.value = false
+			activeTab.value = "floor"
+			return
+		}
 	}
 
 	try {

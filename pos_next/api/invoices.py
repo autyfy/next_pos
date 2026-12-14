@@ -779,6 +779,7 @@ def submit_invoice(data, invoice=None):
         # ── Extract submission-specific fields ─────────────────────────────
         reclaim_name = data.pop("_reclaim_name", None)  # set by backward-compat block above
         idempotency_key = data.pop("idempotency_key", None) or None
+        floor_handoff_token = data.pop("floor_handoff_token", None) or None
         advances_data = data.get("advances") or []
         sales_team_data = data.get("sales_team") or []
         finance_lender_data = data.get("custom_finance_lender_payments") or []
@@ -1227,6 +1228,17 @@ def submit_invoice(data, invoice=None):
                 frappe.log_error(
                     title="Finance Lender Outstanding Reconciliation Error",
                     message=f"Invoice: {invoice_doc.name}, Error: {str(fl_err)}\n{frappe.get_traceback()}",
+                )
+
+        # ── Post-submit: close the Autyfy floor cart as billed ─────────────
+        if floor_handoff_token:
+            try:
+                from pos_next.api.floor_pos import close_billed_after_commit
+                close_billed_after_commit(pos_profile, floor_handoff_token, invoice_doc.name)
+            except Exception:
+                frappe.log_error(
+                    title="Floor POS: close after billing failed",
+                    message=f"Invoice: {invoice_doc.name}\n{frappe.get_traceback()}",
                 )
 
         # ── Post-submit: coupon usage increment ────────────────────────────

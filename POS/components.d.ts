@@ -21,6 +21,7 @@ declare module 'vue' {
     CustomerDialog: typeof import('./src/components/sale/CustomerDialog.vue')['default']
     DraftInvoicesDialog: typeof import('./src/components/sale/DraftInvoicesDialog.vue')['default']
     EditItemDialog: typeof import('./src/components/sale/EditItemDialog.vue')['default']
+    FloorCartsDialog: typeof import('./src/components/sale/FloorCartsDialog.vue')['default']
     InstallAppBadge: typeof import('./src/components/common/InstallAppBadge.vue')['default']
     InsuranceSerialDialog: typeof import('./src/components/sale/InsuranceSerialDialog.vue')['default']
     InsuranceSupplierDialog: typeof import('./src/components/sale/InsuranceSupplierDialog.vue')['default']

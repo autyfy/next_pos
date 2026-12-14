@@ -234,6 +234,7 @@
 						@update-uom="cartStore.changeItemUOM"
 						@edit-item="handleEditItem"
 						@view-shift="uiStore.showOpenShiftDialog = true"
+						@fetch-floor="showFloorCartsDialog = true"
 						@show-drafts="uiStore.showDraftDialog = true"
 						@show-history="uiStore.showHistoryDialog = true"
 						@show-return="uiStore.showReturnDialog = true"
@@ -395,6 +396,13 @@
 			v-on:remove-offer="offer => cartStore.removeOffer(offer, shiftStore.currentProfile, pricingRulesDialogRef.value)"
 		/>
 
+		<!-- Fetch cart saved on the floor (Autyfy) -->
+		<FloorCartsDialog
+			v-model="showFloorCartsDialog"
+			:pos-profile="shiftStore.profileName"
+			@cart-picked="handleFloorCartPicked"
+		/>
+
 		<!-- Batch/Serial Dialog -->
 		<BatchSerialDialog
 			v-model="uiStore.showBatchSerialDialog"
@@ -527,6 +535,9 @@
 				<div class="py-3">
 					<p class="text-sm text-gray-600">
 						{{ __('Remove all {0} items from cart?', [cartStore.itemCount]) }}
+					</p>
+					<p v-if="cartStore.floorHandoff" class="text-xs text-amber-700 mt-2">
+						{{ __('This cart was fetched from the floor. It will be marked as cancelled in Autyfy.') }}
 					</p>
 				</div>
 			</template>
@@ -737,6 +748,7 @@ import LoadingSpinner from "@/components/common/LoadingSpinner.vue"
 import ManagementSlider from "@/components/pos/ManagementSlider.vue"
 import POSHeader from "@/components/pos/POSHeader.vue"
 import BatchSerialDialog from "@/components/sale/BatchSerialDialog.vue"
+import FloorCartsDialog from "@/components/sale/FloorCartsDialog.vue"
 import InsuranceSerialDialog from "@/components/sale/InsuranceSerialDialog.vue"
 import InsuranceSupplierDialog from "@/components/sale/InsuranceSupplierDialog.vue"
 import PreOrderDialog from "@/components/sale/PreOrderDialog.vue"
@@ -768,7 +780,7 @@ import { offlineWorker } from "@/utils/offline/workerClient"
 import { printInvoice, printInvoiceByName } from "@/utils/printInvoice"
 import { Button, Dialog, createResource } from "frappe-ui"
 import { call } from "@/utils/apiWrapper"
-import { computed, onMounted, onUnmounted, ref, watch } from "vue"
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue"
 import { useToast } from "@/composables/useToast"
 
 import { useItemSearchStore } from "@/stores/itemSearch"
@@ -819,6 +831,7 @@ const pricingRulesDialogRef = ref(null)
 const showInsuranceSupplierDialog = ref(false)
 const selectedInsuranceSupplier = ref(null)
 const showPreOrderDialog = ref(false)
+const showFloorCartsDialog = ref(false)
 const containerRef = ref(null)
 const dividerRef = ref(null)
 const pendingPaymentAfterCustomer = ref(false)
@@ -1554,6 +1567,136 @@ async function handleItemSelected(item, autoAdd = false) {
 	}
 }
 
+// ── Fetch from floor (Autyfy) ──────────────────────────────────────────────
+// Items from a floor cart are added one at a time. Items that need a serial
+// number, insurance serial or pre-order ID open their dialog; the next item is
+// added once that dialog closes.
+const floorQueue = ref([])
+const floorPending = ref(null) // { problems, customer } shown once all items are in
+const itemDialogOpen = computed(() =>
+	uiStore.showBatchSerialDialog ||
+	uiStore.showItemSelectionDialog ||
+	uiStore.showInsuranceSerialDialog ||
+	showInsuranceSupplierDialog.value ||
+	showPreOrderDialog.value
+)
+
+watch(itemDialogOpen, (open) => {
+	if (!open && (floorQueue.value.length || floorPending.value)) {
+		nextTick(processFloorQueue)
+	}
+})
+
+async function handleFloorCartPicked(result) {
+	if (!result) return
+	if (!cartStore.isEmpty) {
+		showWarning(__("Clear the cart before fetching a floor cart"))
+		return
+	}
+
+	const cart = result.cart || {}
+	cartStore.floorHandoff = {
+		token: cart.handoff_token,
+		label: cart.customer_name || cart.customer_phone || "",
+	}
+
+	if (result.customer) {
+		cartStore.setCustomer(result.customer)
+	}
+
+	const problems = []
+	const queue = []
+	for (const row of result.items || []) {
+		if (!row.item) {
+			problems.push(`${row.source?.product_name || row.source?.item_code || "?"}: ${row.error}`)
+			continue
+		}
+		queue.push({ item: row.item, qty: row.source?.qty || 1 })
+	}
+
+	floorPending.value = { problems, customer: result.customer, customerNote: result.customer_note }
+	floorQueue.value = queue
+	await processFloorQueue()
+}
+
+async function processFloorQueue() {
+	while (floorQueue.value.length && !itemDialogOpen.value) {
+		const { item, qty } = floorQueue.value.shift()
+		await addFloorItem(item, qty)
+	}
+	if (!floorQueue.value.length && !itemDialogOpen.value && floorPending.value) {
+		await finishFloorLoad()
+	}
+}
+
+async function finishFloorLoad() {
+	const { problems, customer, customerNote } = floorPending.value
+	floorPending.value = null
+
+	if (problems.length) {
+		uiStore.showError(
+			__("Some floor items were not added"),
+			problems.join("\n"),
+			__("Add them manually"),
+		)
+	} else {
+		showSuccess(__("Floor cart loaded"))
+	}
+	if (customerNote) {
+		showWarning(customerNote)
+	}
+
+	if (customer) {
+		// Same check as selecting a customer: ask for any missing details
+		await ensureCustomerDetails(customer)
+	} else {
+		uiStore.showCustomerDialog = true
+	}
+}
+
+async function addFloorItem(item, qty) {
+	const profileWarehouse = shiftStore.profileWarehouse
+	const itemToAdd = profileWarehouse ? { ...item, warehouse: profileWarehouse } : { ...item }
+
+	if (itemToAdd.has_batch_no || itemToAdd.has_serial_no) {
+		cartStore.setPendingItem(itemToAdd, qty)
+		uiStore.showBatchSerialDialog = true
+		return
+	}
+
+	if (itemToAdd.custom_preorder_code) {
+		cartStore.setPendingItem(itemToAdd, qty)
+		showPreOrderDialog.value = true
+		return
+	}
+
+	if (itemToAdd.custom_item_category) {
+		try {
+			const res = await call("pos_next.api.items.check_insurance_serial_required", {
+				item_code: itemToAdd.item_code,
+			})
+			if (res?.requires_insurance_sr_no) {
+				cartStore.setPendingItem({ ...itemToAdd, requires_insurance_sr_no: true }, qty)
+				selectedInsuranceSupplier.value = null
+				showInsuranceSupplierDialog.value = true
+				return
+			}
+		} catch (error) {
+			log.error("Insurance check failed for floor item:", error)
+		}
+	}
+
+	try {
+		cartStore.addItem(itemToAdd, qty, false, shiftStore.currentProfile)
+	} catch (error) {
+		uiStore.showError(
+			__("Could not add item"),
+			error.message,
+			__("Item: {0}", [itemToAdd.item_code]),
+		)
+	}
+}
+
 async function handleEditItem(updatedItem) {
 	await cartStore.updateItemDetails(updatedItem.item_code, updatedItem)
 }
@@ -1769,6 +1912,7 @@ async function handlePaymentCompleted(paymentData) {
 				grand_total: cartStore.grandTotal,
 				total_tax: cartStore.totalTax,
 				total_discount: cartStore.totalDiscount,
+				floor_handoff_token: cartStore.floorHandoff?.token || null,
 			}
 
 			await offlineStore.saveInvoiceOffline(invoiceData)
@@ -1861,6 +2005,20 @@ function handleClearCart() {
 }
 
 function confirmClearCart() {
+	const floorHandoff = cartStore.floorHandoff
+	if (floorHandoff?.token) {
+		// The cashier abandoned a floor cart: close it as cancelled in Autyfy
+		floorQueue.value = []
+		floorPending.value = null
+		call("pos_next.api.floor_pos.close_floor_cart", {
+			pos_profile: shiftStore.profileName,
+			handoff_token: floorHandoff.token,
+			close_reason: "cancelled",
+		}).catch((error) => {
+			log.error("Floor cart cancel failed:", error)
+			showWarning(__("Could not mark the floor cart as cancelled in Autyfy"))
+		})
+	}
 	cartStore.clearCart()
 	// Reset cart hash when cart is cleared
 	previousCartHash = ""

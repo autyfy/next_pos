@@ -300,20 +300,19 @@
 
 				<!-- Quick Actions Grid -->
 				<div class="grid grid-cols-2 gap-2 sm:gap-2.5 w-full max-w-lg">
-					<!-- View Shift -->
+					<!-- Fetch cart saved on the floor (Autyfy) -->
 					<button
 						type="button"
-						@click="$emit('view-shift')"
+						@click="$emit('fetch-floor')"
 						class="flex flex-col items-center justify-center p-3 sm:p-4 bg-white border border-gray-200 rounded-lg hover:border-blue-300 hover:bg-blue-50 active:bg-blue-100 transition-colors shadow-sm hover:shadow touch-manipulation group"
-						:title="__('View current shift details')"
+						:title="__('Fetch a cart saved on the floor in Autyfy')"
 					>
 						<div class="w-9 h-9 sm:w-10 sm:h-10 bg-blue-50 rounded-full flex items-center justify-center mb-2 group-hover:bg-blue-100 transition-colors">
 							<svg class="w-5 h-5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
 							</svg>
 						</div>
-						<span class="text-[11px] sm:text-xs font-semibold text-gray-700">{{ __('View Shift') }}</span>
+						<span class="text-[11px] sm:text-xs font-semibold text-gray-700">{{ __('Fetch Cart') }}</span>
 					</button>
 
 					<!-- Draft Invoices -->
@@ -839,6 +838,7 @@ const emit = defineEmits([
 	"update-uom",         // (itemCode, newUom) - Change item's unit of measure
 	"edit-item",          // (item) - Open item edit dialog
 	"view-shift",         // () - View current shift details
+	"fetch-floor",        // () - Fetch a cart saved on the floor (Autyfy)
 	"show-drafts",        // () - Show draft/held orders
 	"show-history",       // () - Show invoice history
 	"show-return",        // () - Open return invoice dialog

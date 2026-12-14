@@ -27,6 +27,7 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		financeLenderPayments,
 		financeLenderOptions,
 		invoiceAdvances,
+		floorHandoff,
 		additionalDiscount,
 		discountLedger,
 		taxInclusive,
@@ -1130,6 +1131,7 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		financeLenderPayments,
 		financeLenderOptions,
 		invoiceAdvances,
+		floorHandoff,
 		remarks, // Remarks/Narration for Sales Invoice
 		idempotencyKey,
 		// Computed

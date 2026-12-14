@@ -15,6 +15,7 @@ export function useInvoice() {
 	const financeLenderPayments = ref([]) // Finance Lender Payments for custom_finance_lender_payments
 	const financeLenderOptions = ref([]) // Cached finance lender options for dropdown
 	const invoiceAdvances = ref([]) // Advances for Sales Invoice advances child table
+	const floorHandoff = ref(null) // Autyfy floor cart loaded into this invoice: { token, label }
 	const posProfile = ref(null)
 	const posOpeningShift = ref(null) // POS Opening Shift name
 	const additionalDiscount = ref(0)
@@ -837,6 +838,7 @@ export function useInvoice() {
 			remarks: remarks.value || null,
 			change_amount: remainingAmount.value < 0 ? Math.abs(remainingAmount.value) : 0,
 			idempotency_key: idempotencyKey.value || null,
+			floor_handoff_token: floorHandoff.value?.token || null,
 		}
 
 		if (rawSalesTeam && rawSalesTeam.length > 0) {
@@ -952,6 +954,7 @@ export function useInvoice() {
 		couponCode.value = null
 		remarks.value = null
 		idempotencyKey.value = ''
+		floorHandoff.value = null
 
 		// Reset incremental cache
 		_cachedSubtotal.value = 0
@@ -982,6 +985,7 @@ export function useInvoice() {
 		discountLedger.value = []
 		couponCode.value = null
 		remarks.value = null
+		floorHandoff.value = null
 
 		// Reset incremental cache
 		_cachedSubtotal.value = 0
@@ -1116,6 +1120,7 @@ export function useInvoice() {
 		financeLenderPayments,
 		financeLenderOptions,
 		invoiceAdvances,
+		floorHandoff,
 		posProfile,
 		posOpeningShift,
 		additionalDiscount,

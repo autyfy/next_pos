@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-14
+
+### Added
+- **Fetch Cart from the floor (Autyfy)**
+  - New "Fetch Cart" quick action lists carts saved on the shop floor and loads the customer and items into the POS
+  - Items needing a serial number, insurance serial or pre-order ID open their dialog one at a time
+  - Billing closes the floor cart as billed; clearing a fetched cart closes it as cancelled
+- **Fetch Cart settings in the POS**
+  - New Fetch Cart tab in POS Settings for the API URL, API token and timeout (Floor POS Settings)
+  - Visible and editable by System Manager only; a saved token is never sent to the browser
+  - Changing the API URL requires entering the token again
+
 ## [1.11.0] - 2025-12-07
 
 ### Added
@@ -623,7 +635,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shift management
 - Stock tracking
 
-[Unreleased]: https://github.com/BrainWise-DEV/POSNext/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/BrainWise-DEV/POSNext/compare/v1.12.0...HEAD
+[1.12.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.8.0...v1.9.0

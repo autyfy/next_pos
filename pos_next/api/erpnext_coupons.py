@@ -104,9 +104,10 @@ def _item_matches_rule(item_code, rule, cache):
 
 	info = cache.get(item_code)
 	if info is None:
-		info = frappe.db.get_value(
-			"Item", item_code, ["item_group", "brand", "variant_of"], as_dict=True
-		) or frappe._dict()
+		fields = ["item_group", "brand", "variant_of"]
+		if frappe.get_meta("Item").has_field("custom_item_category"):
+			fields.append("custom_item_category")
+		info = frappe.db.get_value("Item", item_code, fields, as_dict=True) or frappe._dict()
 		cache[item_code] = info
 
 	if apply_on == "Item Code":
@@ -124,6 +125,20 @@ def _item_matches_rule(item_code, rule, cache):
 
 	if apply_on == "Brand":
 		return bool(info.brand) and info.brand in {d.brand for d in rule.brands}
+
+	if apply_on == "Item Category":
+		# Custom apply_on: categories are in the rule's custom_item_categories
+		# table. Item Category is a tree, so sub-categories match too.
+		category = info.get("custom_item_category")
+		if not category:
+			return False
+		categories = set()
+		for d in rule.get("custom_item_categories") or []:
+			if not d.item_category:
+				continue
+			categories.add(d.item_category)
+			categories.update(frappe.db.get_descendants("Item Category", d.item_category) or [])
+		return category in categories
 
 	return False
 

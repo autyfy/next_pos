@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.2] - 2026-12-15
+
+### Fixed
+- ERPNext Coupon Codes whose Pricing Rule applies on **Item Category** now work: items in the category (or its sub-categories) get the coupon discount instead of the coupon being rejected with "No items in the cart are eligible"
+
 ## [1.12.1] - 2026-12-15
 
 ### Added
@@ -650,7 +655,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shift management
 - Stock tracking
 
-[Unreleased]: https://github.com/BrainWise-DEV/POSNext/compare/v1.12.1...HEAD
+[Unreleased]: https://github.com/BrainWise-DEV/POSNext/compare/v1.12.2...HEAD
+[1.12.2]: https://github.com/BrainWise-DEV/POSNext/compare/v1.12.1...v1.12.2
 [1.12.1]: https://github.com/BrainWise-DEV/POSNext/compare/v1.12.0...v1.12.1
 [1.12.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.10.0...v1.11.0

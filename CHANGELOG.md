@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.1] - 2026-12-15
+
+### Added
+- **ERPNext coupons on top of offers**
+  - An ERPNext Coupon Code applies on top of any offer on the same item; the discounts are added together (e.g. 10% offer + 5% coupon = 15%), capped at 100%
+  - Removing the coupon keeps applied offers; removing an offer keeps the coupon
+
+### Changed
+- **One POS Offer per item**: applying a POS Offer replaces any other POS Offer on the same item (the earlier one is restored if the new one does not qualify)
+- A POS Offer and a Pricing Rule offer on the same item now add up instead of the POS Offer being dropped
+
+### Fixed
+- Removing an offer now takes its discount and offer details off the item instead of leaving it as a manual discount
+- Cart totals no longer keep recalculating when a coupon and an offer are both applied
+
 ## [1.12.0] - 2026-12-14
 
 ### Added
@@ -635,7 +650,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shift management
 - Stock tracking
 
-[Unreleased]: https://github.com/BrainWise-DEV/POSNext/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/BrainWise-DEV/POSNext/compare/v1.12.1...HEAD
+[1.12.1]: https://github.com/BrainWise-DEV/POSNext/compare/v1.12.0...v1.12.1
 [1.12.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/BrainWise-DEV/POSNext/compare/v1.9.0...v1.10.0

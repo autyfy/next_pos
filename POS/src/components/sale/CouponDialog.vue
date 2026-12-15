@@ -204,7 +204,8 @@ const giftCardsResource = createResource({
 					quantity: i.quantity,
 					price_list_rate: i.price_list_rate,
 					rate: i.rate,
-					is_free_item: i.is_free_item,
+					// Rows with a promotional (non-zero) rate are paid lines: the coupon can apply
+					is_free_item: i.is_free_item && !(Number.parseFloat(i.promotion_rate) > 0) ? 1 : 0,
 				})),
 			),
 		}
@@ -249,7 +250,8 @@ const couponResource = createResource({
 					price_list_rate: i.price_list_rate,
 					// Pre-coupon line discount (coupon is recalculated from the selling price)
 					discount_amount: i._couponOriginal ? i._couponOriginal.discount_amount : i.discount_amount,
-					is_free_item: i.is_free_item,
+					// Rows with a promotional (non-zero) rate are paid lines: the coupon can apply
+					is_free_item: i.is_free_item && !(Number.parseFloat(i.promotion_rate) > 0) ? 1 : 0,
 				})),
 			),
 		}

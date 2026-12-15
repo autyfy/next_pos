@@ -849,10 +849,13 @@ let previousCartHash = ""
 // Helper function to compute cart hash
 function computeCartHash() {
 	return cartStore.invoiceItems
-		.map(
-			(i) =>
-				`${i.item_code}-${i.quantity}-${i.rate}-${i.discount_percentage || 0}-${i.discount_amount || 0}-${i.uom || ""}-${i.warehouse || ""}`,
-		)
+		.map((i) => {
+			// Hash the discount without an ERPNext coupon's share: the coupon is
+			// re-added on top of offers after every offer recalculation, and that
+			// must not count as a cart change (it would re-apply offers in a loop)
+			const d = i._couponOriginal || i
+			return `${i.item_code}-${i.quantity}-${i.rate}-${d.discount_percentage || 0}-${d.discount_amount || 0}-${i.uom || ""}-${i.warehouse || ""}`
+		})
 		.join("|")
 }
 

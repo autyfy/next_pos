@@ -1887,8 +1887,20 @@ def apply_offers(invoice_data, selected_offers=None):
 
         prepared_items_for_pos_offers = [frappe._dict(row) for row in items]
         applied_pos_offer_rules = set()
+        # Only one POS Offer per line: a later one replaces an earlier one.
+        # {line index: POS Offer name that won the line}
+        pos_offer_lines = {}
 
-        for offer_name in sorted(pos_offer_names):
+        # The POS sends offers oldest first and the newly applied one last, so
+        # walking them in that order lets the newest POS Offer win each line.
+        if isinstance(selected_offers, (list, tuple)):
+            ordered_pos_offers = list(dict.fromkeys(
+                cstr(n) for n in selected_offers if cstr(n) in pos_offer_names
+            ))
+        else:
+            ordered_pos_offers = sorted(pos_offer_names)
+
+        for offer_name in ordered_pos_offers:
             pos_offer = frappe.get_cached_doc("POS Offer", offer_name)
             if pos_offer.disable:
                 continue
@@ -1900,7 +1912,7 @@ def apply_offers(invoice_data, selected_offers=None):
             fixed_rate = flt(pos_offer.rate)
             offer_applied = False
 
-            for item_doc in prepared_items_for_pos_offers:
+            for line_index, item_doc in enumerate(prepared_items_for_pos_offers):
                 item_code = item_doc.get("item_code")
                 if not item_code:
                     continue
@@ -1921,27 +1933,35 @@ def apply_offers(invoice_data, selected_offers=None):
                 qty = flt(item_doc.get("qty") or item_doc.get("quantity") or 0)
                 plr = flt(item_doc.get("price_list_rate") or item_doc.get("rate") or 0)
 
+                # This offer's discount for the whole line, on the selling price
                 if discount_type == "Discount Percentage" and discount_pct:
-                    item_doc.discount_percentage = discount_pct
-                    item_doc.discount_amount = plr * qty * discount_pct / 100
+                    line_discount = plr * qty * discount_pct / 100
                 elif discount_type == "Discount Amount" and discount_amt:
-                    item_doc.discount_amount = discount_amt * qty
-                    item_doc.discount_percentage = (discount_amt / plr * 100) if plr else 0
+                    line_discount = min(discount_amt, plr) * qty if plr else discount_amt * qty
                 elif discount_type == "Fixed Rate" and fixed_rate is not None:
-                    item_doc.rate = fixed_rate
-                    item_doc.discount_percentage = ((plr - fixed_rate) / plr * 100) if plr else 0
-                    item_doc.discount_amount = (plr - fixed_rate) * qty
+                    line_discount = max(plr - fixed_rate, 0) * qty
+                else:
+                    line_discount = 0
 
-                item_doc.setdefault("pricing_rules", [])
-                if offer_name not in item_doc["pricing_rules"]:
-                    item_doc["pricing_rules"].append(offer_name)
+                # Replace any earlier POS Offer on this line
+                previous = pos_offer_lines.get(line_index)
+                item_doc.pricing_rules = [
+                    r for r in (item_doc.get("pricing_rules") or []) if r != previous
+                ]
+                pos_offer_lines[line_index] = offer_name
+
+                item_doc.discount_amount = line_discount
+                base_amount = plr * qty
+                item_doc.discount_percentage = (line_discount / base_amount * 100) if base_amount else 0
+                if offer_name not in item_doc.pricing_rules:
+                    item_doc.pricing_rules.append(offer_name)
                 item_doc.posa_offers = pos_offer.title
                 item_doc.custom_pos_offer_type = pos_offer.offer_type
                 item_doc.posa_offer_applied = 1
                 offer_applied = True
 
-            if offer_applied:
-                applied_pos_offer_rules.add(offer_name)
+        # A POS Offer counts as applied only if it still holds at least one line
+        applied_pos_offer_rules = set(pos_offer_lines.values())
 
         # If only POS Offer names were selected (no Pricing Rules), return early
         if selected_offer_names and not pricing_rule_names:
@@ -1966,6 +1986,23 @@ def apply_offers(invoice_data, selected_offers=None):
         # Use prepared_items_for_pos_offers so any POS Offer discounts already
         # applied above are preserved when the ERPNext engine runs too.
         prepared_items = prepared_items_for_pos_offers
+        pos_offer_base = {
+            idx: (
+                flt(row.get("discount_percentage")),
+                flt(row.get("discount_amount")),
+                [r for r in (row.get("pricing_rules") or []) if r in applied_pos_offer_rules],
+            )
+            for idx, row in enumerate(prepared_items)
+            if idx in pos_offer_lines
+        }
+
+        def _pos_offers_only():
+            """Result when no Pricing Rule applies: the POS Offer discounts alone."""
+            return {
+                "items": [dict(i) for i in prepared_items],
+                "free_items": [],
+                "applied_pricing_rules": sorted(applied_pos_offer_rules),
+            }
 
         for idx, item in enumerate(prepared_items):
             item_code = item.get("item_code")
@@ -2022,14 +2059,16 @@ def apply_offers(invoice_data, selected_offers=None):
             index_map.append(idx)
 
             # Clear previously applied promotional metadata if the
-            # current quantity can no longer satisfy the rule.
-            item.discount_percentage = 0
-            item.discount_amount = 0
-            item.pricing_rules = []
+            # current quantity can no longer satisfy the rule. A POS Offer's
+            # discount worked out above stays: Pricing Rules add to it.
+            pos_pct, pos_amt, pos_rules = pos_offer_base.get(idx, (0, 0, []))
+            item.discount_percentage = pos_pct
+            item.discount_amount = pos_amt
+            item.pricing_rules = list(pos_rules)
             item.applied_promotional_schemes = []
 
         if not pricing_items:
-            return {"items": items}
+            return _pos_offers_only()
 
         company_currency = frappe.get_cached_value(
             "Company", profile.company, "default_currency"
@@ -2090,7 +2129,7 @@ def apply_offers(invoice_data, selected_offers=None):
         )
 
         if not pricing_results:
-            return {"items": items}
+            return _pos_offers_only()
 
         raw_rule_names = set()
         for result in pricing_results:
@@ -2138,7 +2177,7 @@ def apply_offers(invoice_data, selected_offers=None):
             }
 
         if not rule_map:
-            return {"items": items}
+            return _pos_offers_only()
 
         applied_rules = set()
         free_items = []
@@ -2234,11 +2273,22 @@ def apply_offers(invoice_data, selected_offers=None):
                 if base_amount:
                     discount_percentage = (line_discount_amount / base_amount) * 100
 
+            # Add to any POS Offer discount already on the line
+            pos_pct, pos_amt, pos_rules = pos_offer_base.get(item_index, (0, 0, []))
+            base_amount = price_list_rate * qty
+            total_discount = pos_amt + line_discount_amount
+            if base_amount:
+                total_discount = min(total_discount, base_amount)
+                discount_percentage = total_discount / base_amount * 100
+            else:
+                discount_percentage = pos_pct + discount_percentage
             item_doc.discount_percentage = discount_percentage
-            item_doc.discount_amount = line_discount_amount
+            item_doc.discount_amount = total_discount
             item_doc.price_list_rate = price_list_rate
             item_doc.rate = flt(item_doc.get("rate") or price_list_rate)
-            item_doc.pricing_rules = applicable_rule_names
+            item_doc.pricing_rules = list(pos_rules) + [
+                name for name in applicable_rule_names if name not in pos_rules
+            ]
 
             item_doc.applied_promotional_schemes = list(
                 {

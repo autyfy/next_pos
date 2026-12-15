@@ -210,8 +210,8 @@ export const usePOSCartStore = defineStore("posCart", () => {
 	}
 
 	function removeDiscountFromCart() {
-		suppressOfferReapply.value = true
-		appliedOffers.value = []
+		// Only the coupon goes: applied offers stay applied (their discount is
+		// still on the lines once the coupon's share is taken off)
 		clearCouponItemDiscounts()
 		removeDiscount()
 		appliedCoupon.value = null
@@ -222,6 +222,16 @@ export const usePOSCartStore = defineStore("posCart", () => {
 	// ---- ERPNext Coupon Code (item-level) support ----
 	let _couponCartKey = ""
 	let _couponRevalidating = false
+	let _couponRecheckPending = false
+	let _couponLiftDepth = 0 // > 0 while offers are recalculated under a coupon
+	let _settledCartSignature = null // cart state right after that recalculation
+	let _couponLiftQueue = Promise.resolve()
+
+	// Free lines get no coupon. Rows with a promotional (non-zero) rate are
+	// flagged is_free_item by processFreeItems but are paid lines.
+	function isTrulyFreeLine(item) {
+		return !!item.is_free_item && !(Number.parseFloat(item.promotion_rate) > 0)
+	}
 
 	function buildCouponCartKey() {
 		return invoiceItems.value
@@ -243,20 +253,33 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		if (changed) rebuildIncrementalCache()
 	}
 
+	/**
+	 * Put the ERPNext coupon discount on its eligible lines.
+	 *
+	 * The coupon is added on top of any offer already on the line: both are
+	 * worked out on the selling price and summed (10% offer + 5% coupon = 15%
+	 * off), capped at 100%. The line's pre-coupon discount is kept in
+	 * _couponOriginal so the coupon can be taken off again.
+	 */
 	function applyCouponItemDiscounts(lines, pricingRule) {
 		for (const line of lines || []) {
 			const item = invoiceItems.value[line.index]
 			if (!item || item.item_code !== line.item_code) continue
-			// Don't stack on top of an offer / pricing rule already on this line
-			const otherRules = (item.pricing_rules || []).filter((r) => r !== pricingRule)
-			if (otherRules.length || (item._promotionPricingRules || []).length) continue
 
-			item._couponOriginal = {
+			const original = item._couponOriginal || {
 				discount_percentage: item.discount_percentage || 0,
 				discount_amount: item.discount_amount || 0,
 			}
-			item.discount_percentage = Number.parseFloat(line.discount_percentage) || 0
-			item.discount_amount = Number.parseFloat(line.discount_amount) || 0
+			const baseAmount = (Number.parseFloat(item.price_list_rate || item.rate) || 0) *
+				(Number.parseFloat(item.quantity) || 0)
+			const couponPct = Number.parseFloat(line.discount_percentage) || 0
+			const couponAmt = Number.parseFloat(line.discount_amount) || 0
+
+			item._couponOriginal = original
+			item.discount_percentage = Math.min(100, (original.discount_percentage || 0) + couponPct)
+			item.discount_amount = baseAmount > 0
+				? Math.min(baseAmount, (original.discount_amount || 0) + couponAmt)
+				: (original.discount_amount || 0) + couponAmt
 			item._couponPricingRules = pricingRule ? [pricingRule] : []
 			recalculateItem(item)
 		}
@@ -272,17 +295,26 @@ export const usePOSCartStore = defineStore("posCart", () => {
 				rate: i.rate,
 				price_list_rate: i.price_list_rate,
 				discount_amount: original ? original.discount_amount : i.discount_amount,
-				is_free_item: i.is_free_item,
+				is_free_item: isTrulyFreeLine(i) ? 1 : 0,
 			}
 		})
 	}
 
-	/** Re-check an applied ERPNext coupon after the cart changes. */
-	async function revalidateItemCoupon() {
+	/**
+	 * Re-check an applied ERPNext coupon after the cart changes.
+	 * force: re-apply even if the cart lines look the same (offers changed the
+	 * discounts underneath it).
+	 */
+	async function revalidateItemCoupon(force = false) {
 		const coupon = appliedCoupon.value
-		if (!coupon || coupon.mode !== "item" || _couponRevalidating) return
+		if (!coupon || coupon.mode !== "item") return
+		if (_couponRevalidating) {
+			// One is already running: run again once it ends, so this change isn't lost
+			if (force) _couponRecheckPending = true
+			return
+		}
 		const key = buildCouponCartKey()
-		if (key === _couponCartKey) return
+		if (!force && key === _couponCartKey) return
 
 		_couponRevalidating = true
 		try {
@@ -317,6 +349,81 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		} finally {
 			_couponRevalidating = false
 		}
+		if (_couponRecheckPending) {
+			_couponRecheckPending = false
+			await revalidateItemCoupon(true)
+		}
+	}
+
+	/**
+	 * Run an offer recalculation with the ERPNext coupon taken off the lines,
+	 * then put the coupon back on top of the new offer discounts.
+	 */
+	async function withCouponLifted(fn) {
+		if (appliedCoupon.value?.mode !== "item") return fn()
+		// One at a time: two overlapping runs would each lift the coupon and
+		// keep the other's half-finished discounts
+		const run = _couponLiftQueue.then(() => _withCouponLifted(fn))
+		_couponLiftQueue = run.catch(() => {})
+		return run
+	}
+
+	async function _withCouponLifted(fn) {
+		const coupon = appliedCoupon.value?.mode === "item" ? appliedCoupon.value : null
+		if (!coupon) return fn()
+
+		// Lifting and re-adding the coupon moves the subtotal. The cart watcher
+		// must not treat those moves as cart changes, or it would loop.
+		_couponLiftDepth++
+		clearCouponItemDiscounts()
+		try {
+			return await fn()
+		} finally {
+			try {
+				if (appliedCoupon.value === coupon) {
+					await revalidateItemCoupon(true)
+				}
+			} finally {
+				_couponLiftDepth--
+				if (_couponLiftDepth === 0) {
+					_settledCartSignature = cartSignature()
+				}
+			}
+		}
+	}
+
+	function cartSignature() {
+		return `${subtotal.value}|` + invoiceItems.value
+			.map((item) => `${item.item_code}:${item.quantity}`)
+			.join(",")
+	}
+
+	/** True if the line's discount came from an offer (not typed by the cashier). */
+	function lineHasOfferDiscount(item) {
+		return (Array.isArray(item.pricing_rules) && item.pricing_rules.length > 0) ||
+			!!item.posa_offer_applied
+	}
+
+	/** Take an offer's discount and offer details off a line. */
+	function clearOfferDiscount(item) {
+		item.discount_percentage = 0
+		item.discount_amount = 0
+		item.pricing_rules = []
+		item.posa_offers = null
+		item.custom_pos_offer_type = null
+		item.posa_offer_applied = 0
+		recalculateItem(item)
+	}
+
+	/** Remove every offer's discount from the cart (last offer removed / all invalid). */
+	function clearAllOfferDiscounts() {
+		let changed = false
+		invoiceItems.value.forEach((item) => {
+			if (!lineHasOfferDiscount(item)) return
+			clearOfferDiscount(item)
+			changed = true
+		})
+		if (changed) rebuildIncrementalCache()
 	}
 
 	function buildInvoiceDataForOffers(currentProfile) {
@@ -342,8 +449,10 @@ export const usePOSCartStore = defineStore("posCart", () => {
 				warehouse: item.warehouse,
 				conversion_factor: item.conversion_factor || 1,
 				price_list_rate: item.price_list_rate || item.rate,
-				discount_percentage: item.discount_percentage || 0,
-				discount_amount: item.discount_amount || 0,
+				// An offer's discount is recalculated from scratch; only a
+				// cashier's manual discount is sent along
+				discount_percentage: lineHasOfferDiscount(item) ? 0 : item.discount_percentage || 0,
+				discount_amount: lineHasOfferDiscount(item) ? 0 : item.discount_amount || 0,
 			})),
 		}
 	}
@@ -359,6 +468,7 @@ export const usePOSCartStore = defineStore("posCart", () => {
 
 		invoiceItems.value.forEach((item, index) => {
 			const serverItem = serverItems[index] || {}
+			const hadOfferDiscount = lineHasOfferDiscount(item)
 			item.posa_offers = serverItem.posa_offers || null
 			item.custom_pos_offer_type = serverItem.custom_pos_offer_type || null
 			item.posa_offer_applied = serverItem.posa_offer_applied ? 1 : 0
@@ -377,6 +487,10 @@ export const usePOSCartStore = defineStore("posCart", () => {
 				item.discount_percentage = serverDiscountPercentage
 				item.discount_amount = serverDiscountAmount
 				hasDiscounts = hasServerDiscount
+			} else if (hadOfferDiscount) {
+				// The offer that gave this line its discount no longer applies
+				item.discount_percentage = 0
+				item.discount_amount = 0
 			} else {
 				// No pricing rules matched for this item
 				// Preserve existing manual discount (don't overwrite with server's 0)
@@ -573,6 +687,40 @@ export const usePOSCartStore = defineStore("posCart", () => {
 	}
 
 	async function applyOffer(offer, currentProfile, offersDialogRef = null) {
+		return withCouponLifted(() => _applyOffer(offer, currentProfile, offersDialogRef))
+	}
+
+	/** Indexes of the cart lines a POS Offer applies to. */
+	function posOfferLineIndexes(offer) {
+		const applyOn = offer?.apply_on || "Transaction"
+		const indexes = new Set()
+		invoiceItems.value.forEach((item, index) => {
+			const matches =
+				applyOn === "Transaction" ||
+				(applyOn === "Item Code" && (offer.eligible_items || []).includes(item.item_code)) ||
+				(applyOn === "Item Group" && (offer.eligible_item_groups || []).includes(item.item_group)) ||
+				(applyOn === "Brand" && (offer.eligible_brands || []).includes(item.brand)) ||
+				(applyOn === "Item Category" && (offer.eligible_item_categories || []).includes(item.custom_item_category))
+			if (matches) indexes.add(index)
+		})
+		return indexes
+	}
+
+	/**
+	 * Only one POS Offer per item: the applied POS Offers that share a cart
+	 * line with `offer` and would be replaced by it.
+	 */
+	function posOffersReplacedBy(offer) {
+		if (offer?.source !== "POS Offer") return []
+		const newLines = posOfferLineIndexes(offer)
+		return appliedOffers.value.filter((entry) => {
+			if (entry.code === offer.name || entry.offer?.source !== "POS Offer") return false
+			const lines = posOfferLineIndexes(entry.offer)
+			return [...lines].some((index) => newLines.has(index))
+		})
+	}
+
+	async function _applyOffer(offer, currentProfile, offersDialogRef = null) {
 		if (!offer) {
 			console.error("No offer provided")
 			offersDialogRef?.resetApplyingState()
@@ -582,11 +730,17 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		const offerCode = offer.name
 		const offerRuleNames = getOfferRuleNames(offer)
 		const existingCodes = getAppliedOfferCodes()
-		const existingRuleNames = getAppliedRuleNames()
 		const alreadyApplied = existingCodes.includes(offerCode)
+		// Another POS Offer on the same item is replaced by this one
+		const replacedOffers = alreadyApplied ? [] : posOffersReplacedBy(offer)
+		const replacedCodes = new Set(replacedOffers.map((entry) => entry.code))
+		const originalRuleNames = getAppliedRuleNames()
+		const existingRuleNames = getAppliedRuleNames(
+			appliedOffers.value.filter((entry) => !replacedCodes.has(entry.code)),
+		)
 
 		if (alreadyApplied) {
-			return await removeOffer(offerCode, currentProfile, offersDialogRef)
+			return await _removeOffer(offerCode, currentProfile, offersDialogRef)
 		}
 
 		if (!posProfile.value || invoiceItems.value.length === 0) {
@@ -626,17 +780,18 @@ export const usePOSCartStore = defineStore("posCart", () => {
 
 			if (!offerApplied) {
 				// No new offer applied - restore previous state without new offer
-				if (existingRuleNames.length) {
+				// (including any POS Offer it would have replaced)
+				if (originalRuleNames.length) {
 					try {
 						const rollbackResponse = await applyOffersResource.submit({
 							invoice_data: invoiceData,
-							selected_offers: existingRuleNames,
+							selected_offers: originalRuleNames,
 						})
 						const {
 							items: rollbackItems,
 							freeItems: rollbackFreeItems,
 							appliedRules: rollbackRules,
-						} = parseOfferResponse(rollbackResponse, existingRuleNames)
+						} = parseOfferResponse(rollbackResponse, originalRuleNames)
 
 						applyServerDiscounts(rollbackItems)
 						processFreeItems(rollbackFreeItems)
@@ -654,7 +809,7 @@ export const usePOSCartStore = defineStore("posCart", () => {
 			const offerRuleCodes = appliedRules.filter((ruleName) => offerRuleNames.includes(ruleName))
 
 			const updatedEntries = appliedOffers.value.filter(
-				(entry) => entry.code !== offerCode,
+				(entry) => entry.code !== offerCode && !replacedCodes.has(entry.code),
 			)
 			updatedEntries.push({
 				name: offer.title || offer.name,
@@ -675,7 +830,14 @@ export const usePOSCartStore = defineStore("posCart", () => {
 			// is locked to that product as well as all later recalculations.
 			processFreeItems(freeItems)
 
-			showSuccess(__('{0} applied successfully', [(offer.title || offer.name)]))
+			if (replacedOffers.length) {
+				showSuccess(__('{0} applied. Replaced {1}: only one POS Offer per item', [
+					offer.title || offer.name,
+					replacedOffers.map((entry) => entry.name).join(", "),
+				]))
+			} else {
+				showSuccess(__('{0} applied successfully', [(offer.title || offer.name)]))
+			}
 
 			return true
 		} catch (error) {
@@ -686,7 +848,17 @@ export const usePOSCartStore = defineStore("posCart", () => {
 		}
 	}
 
-	async function removeOffer(
+	async function removeOffer(offer, currentProfile = null, offersDialogRef = null) {
+		return withCouponLifted(() => _removeOffer(offer, currentProfile, offersDialogRef))
+	}
+
+	// Removing offers keeps an ERPNext coupon: it lives on the item lines and
+	// is put back by withCouponLifted. A whole-bill coupon is removed as before.
+	function removeBillDiscountUnlessItemCoupon() {
+		if (appliedCoupon.value?.mode !== "item") removeDiscount()
+	}
+
+	async function _removeOffer(
 		offer,
 		currentProfile = null,
 		offersDialogRef = null,
@@ -699,7 +871,8 @@ export const usePOSCartStore = defineStore("posCart", () => {
 			suppressOfferReapply.value = true
 			appliedOffers.value = []
 			processFreeItems([]) // Remove all free items
-			removeDiscount()
+			clearAllOfferDiscounts()
+			removeBillDiscountUnlessItemCoupon()
 			showSuccess(__("Offer has been removed from cart"))
 			offersDialogRef?.resetApplyingState()
 			return true
@@ -715,7 +888,8 @@ export const usePOSCartStore = defineStore("posCart", () => {
 			suppressOfferReapply.value = true
 			appliedOffers.value = []
 			processFreeItems([]) // Remove all free items
-			removeDiscount()
+			clearAllOfferDiscounts()
+			removeBillDiscountUnlessItemCoupon()
 			showSuccess(__("Offer has been removed from cart"))
 			offersDialogRef?.resetApplyingState()
 			return true
@@ -775,6 +949,10 @@ export const usePOSCartStore = defineStore("posCart", () => {
 			return
 		}
 
+		return withCouponLifted(() => _revalidateOffers(currentProfile))
+	}
+
+	async function _revalidateOffers(currentProfile) {
 		try {
 			// Build current cart snapshot for validation
 			const cartSnapshot = buildCartSnapshot()
@@ -814,16 +992,8 @@ export const usePOSCartStore = defineStore("posCart", () => {
 					appliedOffers.value = []
 					processFreeItems([])
 
-					// Reset all item rates to original (remove discounts)
-					invoiceItems.value.forEach(item => {
-						if (item.pricing_rules && item.pricing_rules.length > 0) {
-							item.discount_percentage = 0
-							item.discount_amount = 0
-							item.pricing_rules = []
-							recalculateItem(item)
-						}
-					})
-					rebuildIncrementalCache()
+					// Remove the offers' discounts (Pricing Rule and POS Offer lines)
+					clearAllOfferDiscounts()
 				} else {
 					// Reapply only valid offers
 					const invoiceData = buildInvoiceDataForOffers(currentProfile)
@@ -1083,6 +1253,12 @@ export const usePOSCartStore = defineStore("posCart", () => {
 
 			// Update offer snapshot for eligibility checking
 			syncOfferSnapshot()
+
+			// Changes made while re-adding a coupon on top of offers are not
+			// cart changes: skip them (see withCouponLifted)
+			if (_couponLiftDepth > 0) return
+			if (_settledCartSignature !== null && cartSignature() === _settledCartSignature) return
+			_settledCartSignature = null
 
 			// Validate applied offers - remove any that no longer meet requirements
 			if (appliedOffers.value.length > 0 && posProfile.value) {
